@@ -43,6 +43,10 @@ type Config struct {
 
 	Backfill BackfillConfig `yaml:"backfill"`
 
+	// AGA fork: "Sign in with Slack". People log in with their own Slack user OAuth token (xoxp-), and the bridge gets
+	// their events through one shared Socket Mode connection of the AGA Slack app (app-level token, xapp-).
+	OAuth OAuthConfig `yaml:"oauth"`
+
 	displaynameTemplate *template.Template `yaml:"-"`
 	channelNameTemplate *template.Template `yaml:"-"`
 	teamNameTemplate    *template.Template `yaml:"-"`
@@ -51,6 +55,12 @@ type Config struct {
 type BackfillConfig struct {
 	ConversationCount int  `yaml:"conversation_count"`
 	Enabled           bool `yaml:"enabled"`
+}
+
+type OAuthConfig struct {
+	// App-level token (xapp-) of the Slack app, with the connections:write and authorizations:read scopes.
+	// Empty = the "oauth" login flow is not offered.
+	AppToken string `yaml:"app_token"`
 }
 
 type umConfig Config
@@ -136,4 +146,5 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Bool, "mute_channels_by_default")
 	helper.Copy(up.Bool, "dm_only")
 	helper.Copy(up.Int, "backfill", "conversation_count")
+	helper.Copy(up.Str|up.Null, "oauth", "app_token")
 }

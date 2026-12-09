@@ -33,7 +33,7 @@ const LoginStepIDAuthToken = "fi.mau.slack.login.enter_auth_token"
 const LoginStepIDComplete = "fi.mau.slack.login.complete"
 
 func (s *SlackConnector) GetLoginFlows() []bridgev2.LoginFlow {
-	return []bridgev2.LoginFlow{{
+	flows := []bridgev2.LoginFlow{{
 		Name:        "Email",
 		Description: "Sign in with your Slack email address",
 		ID:          LoginFlowIDEmail,
@@ -46,6 +46,14 @@ func (s *SlackConnector) GetLoginFlows() []bridgev2.LoginFlow {
 		Description: "Log in with a Slack app",
 		ID:          LoginFlowIDApp,
 	}}
+	if s.oauth != nil {
+		flows = append(flows, bridgev2.LoginFlow{
+			Name:        "Sign in with Slack",
+			Description: "Log in with your own Slack user OAuth token (AGA fork)",
+			ID:          LoginFlowIDOAuth,
+		})
+	}
+	return flows
 }
 
 func (s *SlackConnector) CreateLogin(ctx context.Context, user *bridgev2.User, flowID string) (bridgev2.LoginProcess, error) {
@@ -62,6 +70,14 @@ func (s *SlackConnector) CreateLogin(ctx context.Context, user *bridgev2.User, f
 	case LoginFlowIDApp:
 		return &SlackAppLogin{
 			User: user,
+		}, nil
+	case LoginFlowIDOAuth:
+		if s.oauth == nil {
+			return nil, bridgev2.ErrInvalidLoginFlowID
+		}
+		return &SlackOAuthLogin{
+			User: user,
+			Main: s,
 		}, nil
 	default:
 		return nil, bridgev2.ErrInvalidLoginFlowID

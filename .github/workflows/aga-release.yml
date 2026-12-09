@@ -1,0 +1,29 @@
+# AGA fork: build the bridge binary for a tag like v0.2610.0-aga.1 and attach it (with its sha256) to a GitHub release.
+# AGA's ops/slackclient/release.json (AGA-Imports-Org/work) pins that asset's URL and sha256.
+name: AGA release
+on:
+  push:
+    tags: ["v*-aga.*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test -tags goolm ./pkg/...
+      - name: Build
+        run: |
+          CGO_ENABLED=1 go build -tags goolm -trimpath \
+            -ldflags "-s -w -X main.Tag=${GITHUB_REF_NAME} -X main.Commit=${GITHUB_SHA} -X 'main.BuildTime=$(date -u)'" \
+            -o mautrix-slack-amd64 ./cmd/mautrix-slack
+          ./mautrix-slack-amd64 --version
+          sha256sum mautrix-slack-amd64 > mautrix-slack-amd64.sha256
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" mautrix-slack-amd64 mautrix-slack-amd64.sha256 --title "$GITHUB_REF_NAME" --notes "AGA fork build of mautrix-slack (Sign in with Slack). Not for upstream." --prerelease

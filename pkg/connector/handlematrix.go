@@ -235,7 +235,7 @@ func (s *SlackClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridg
 func (s *SlackClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.MatrixReadReceipt) error {
 	if s.Client == nil {
 		return bridgev2.ErrNotLoggedIn
-	} else if !s.IsRealUser {
+	} else if !s.IsRealUser && !s.IsUserOAuth {
 		return nil
 	}
 	if msg.ExactMessage != nil {
