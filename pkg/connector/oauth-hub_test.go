@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -69,4 +70,20 @@ func TestOAuthFlowOnlyWhenConfigured(t *testing.T) {
 	on := &SlackConnector{oauth: testHub(nil, nil)}
 	flows := on.GetLoginFlows()
 	assert.Equal(t, LoginFlowIDOAuth, flows[len(flows)-1].ID)
+}
+
+func TestRTMEventFromEventsAPI(t *testing.T) {
+	raw := json.RawMessage(`{"type":"message","channel":"D123","user":"U1","text":"hi","ts":"1.000100","channel_type":"im"}`)
+	got := rtmEventFromEventsAPI(&slackevents.EventsAPICallbackEvent{InnerEvent: &raw}, "fallback")
+	msg, ok := got.(*slack.MessageEvent)
+	if assert.True(t, ok) {
+		assert.Equal(t, "D123", msg.Channel)
+		assert.Equal(t, "hi", msg.Text)
+		assert.Equal(t, "1.000100", msg.Timestamp)
+	}
+	react := json.RawMessage(`{"type":"reaction_added","user":"U1","reaction":"+1","item":{"type":"message","channel":"C1","ts":"2.0"}}`)
+	_, ok = rtmEventFromEventsAPI(&slackevents.EventsAPICallbackEvent{InnerEvent: &react}, nil).(*slack.ReactionAddedEvent)
+	assert.True(t, ok)
+	unknown := json.RawMessage(`{"type":"no_such_event"}`)
+	assert.Equal(t, "fallback", rtmEventFromEventsAPI(&slackevents.EventsAPICallbackEvent{InnerEvent: &unknown}, "fallback"))
 }

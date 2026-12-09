@@ -10,6 +10,8 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"sync"
 	"time"
 
@@ -128,6 +130,7 @@ func (h *oauthHub) dispatch(ctx context.Context, eaEvt slackevents.EventsAPIEven
 			Msg("Could not read who an event is for, dropped")
 		return 0
 	}
+	inner := rtmEventFromEventsAPI(outer, eaEvt.InnerEvent.Data)
 	delivered := 0
 	for _, a := range auths {
 		if a.IsBot || a.UserID == "" {
@@ -138,7 +141,31 @@ func (h *oauthHub) dispatch(ctx context.Context, eaEvt slackevents.EventsAPIEven
 			continue
 		}
 		delivered++
-		sc.HandleSlackEvent(sc.UserLogin.Log.WithContext(ctx), eaEvt.InnerEvent.Data)
+		sc.HandleSlackEvent(sc.UserLogin.Log.WithContext(ctx), inner)
 	}
 	return delivered
+}
+
+// rtmEventFromEventsAPI turns an Events API inner event into the RTM event type the bridge's HandleSlackEvent knows
+// (slackevents.MessageEvent -> *slack.MessageEvent and so on; the JSON of both is the same Slack event). Types with no
+// RTM twin are passed on as they came.
+func rtmEventFromEventsAPI(outer *slackevents.EventsAPICallbackEvent, fallback any) any {
+	if outer == nil || outer.InnerEvent == nil {
+		return fallback
+	}
+	var head struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(*outer.InnerEvent, &head); err != nil || head.Type == "" {
+		return fallback
+	}
+	proto, ok := slack.EventMapping[head.Type]
+	if !ok {
+		return fallback
+	}
+	evt := reflect.New(reflect.TypeOf(proto)).Interface()
+	if err := json.Unmarshal(*outer.InnerEvent, evt); err != nil {
+		return fallback
+	}
+	return evt
 }
