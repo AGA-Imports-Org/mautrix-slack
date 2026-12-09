@@ -142,7 +142,7 @@ type SlackClient struct {
 	// IsUserOAuth (AGA fork): logged in with "Sign in with Slack" (xoxp-); Web API as the person, events from the
 	// connector's shared Socket Mode connection instead of RTM.
 	IsUserOAuth bool
-	Ghost      *bridgev2.Ghost
+	Ghost       *bridgev2.Ghost
 
 	stopConnection  atomic.Pointer[context.CancelFunc]
 	userResyncQueue chan *bridgev2.Ghost
