@@ -19,6 +19,7 @@ package connector
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -198,35 +199,67 @@ func (s *SlackClient) handleBootError(ctx context.Context, err error) {
 	}
 }
 
+// errLoggedOutDuringConnect: the login was logged out (or disconnected) while Connect was still booting it.
+var errLoggedOutDuringConnect = errors.New("logged out while connecting")
+
 func (s *SlackClient) Connect(ctx context.Context) {
-	if s.Client == nil {
+	// AGA: a logout can land while Connect is still booting a fresh login (the app's Connect with Slack check, 12/10:
+	// LogoutRemote set s.Client to nil mid-boot and GetUserInfoContext panicked on a nil client, taking the whole bridge
+	// down). Use one snapshot of the client for the whole boot, stop quietly when the login was logged out meanwhile,
+	// and never let a panic here kill the process.
+	defer func() {
+		if r := recover(); r != nil {
+			zerolog.Ctx(ctx).Error().Any("panic", r).Msg("Recovered from panic while connecting")
+		}
+	}()
+	client := s.Client
+	if client == nil {
 		s.UserLogin.BridgeState.Send(status.BridgeState{
 			StateEvent: status.StateBadCredentials,
 			Error:      "slack-not-logged-in",
 		})
 		return
 	}
+	loggedOut := func() bool {
+		if s.Client != client {
+			zerolog.Ctx(ctx).Info().Msg("Login was logged out while connecting, not connecting")
+			return true
+		}
+		return false
+	}
 	var bootResp *slack.ClientUserBootResponse
 	if s.IsRealUser {
-		err := s.Client.FetchVersionData(ctx)
+		err := client.FetchVersionData(ctx)
 		if err != nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to fetch version data")
 		}
 		// TODO do actual warm boots by saving last received ts somewhere
-		bootResp, err = s.Client.ClientUserBootContext(ctx, time.Time{})
+		bootResp, err = client.ClientUserBootContext(ctx, time.Time{})
 		if err != nil {
+			if loggedOut() {
+				return
+			}
 			s.handleBootError(ctx, err)
 			return
 		}
 	} else {
-		teamResp, err := s.Client.GetTeamInfoContext(ctx)
+		teamResp, err := client.GetTeamInfoContext(ctx)
 		if err != nil {
+			if loggedOut() {
+				return
+			}
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to fetch team info")
 			s.handleBootError(ctx, err)
 			return
 		}
-		userResp, err := s.Client.GetUserInfoContext(ctx, s.UserID)
+		if loggedOut() {
+			return
+		}
+		userResp, err := client.GetUserInfoContext(ctx, s.UserID)
 		if err != nil {
+			if loggedOut() {
+				return
+			}
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to fetch user info")
 			s.handleBootError(ctx, err)
 			return
@@ -238,8 +271,13 @@ func (s *SlackClient) Connect(ctx context.Context) {
 			},
 		}
 	}
+	if loggedOut() {
+		return
+	}
 	err := s.connect(ctx, bootResp)
-	if err != nil {
+	if errors.Is(err, errLoggedOutDuringConnect) {
+		zerolog.Ctx(ctx).Info().Msg("Login was logged out while connecting, stopped")
+	} else if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to connect")
 		s.UserLogin.BridgeState.Send(status.BridgeState{
 			StateEvent: status.StateUnknownError,
@@ -256,6 +294,9 @@ func (s *SlackClient) connect(ctx context.Context, bootResp *slack.ClientUserBoo
 		for idx := range bootResp.IMs {
 			s.addDMChannel(&bootResp.IMs[idx].Channel)
 		}
+	}
+	if s.Client == nil {
+		return errLoggedOutDuringConnect
 	}
 	err := s.syncTeamPortal(ctx)
 	if err != nil {
@@ -282,6 +323,9 @@ func (s *SlackClient) connect(ctx context.Context, bootResp *slack.ClientUserBoo
 		if prefetchErr != nil {
 			zerolog.Ctx(ctx).Warn().Err(prefetchErr).Msg("Failed to discover DM conversations before connecting")
 		}
+	}
+	if s.Client == nil {
+		return errLoggedOutDuringConnect
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	if oldCancel := s.stopConnection.Swap(&cancel); oldCancel != nil {
@@ -473,7 +517,11 @@ func (s *SlackClient) getLatestMessageIDs(ctx context.Context) map[string]string
 		return nil
 	}
 	log := zerolog.Ctx(ctx)
-	clientCounts, err := s.Client.ClientCountsContext(ctx, &slack.ClientCountsParams{
+	client := s.Client
+	if client == nil {
+		return nil
+	}
+	clientCounts, err := client.ClientCountsContext(ctx, &slack.ClientCountsParams{
 		ThreadCountsByChannel: true,
 		OrgWideAware:          true,
 		IncludeFileChannels:   true,
@@ -512,7 +560,11 @@ func (s *SlackClient) fetchConversationsForSync(ctx context.Context, conversatio
 	log.Debug().Bool("unlimited", unlimited).Int("remaining", remaining).Msg("Fetching conversation list for sync")
 	for (unlimited || remaining > 0) && pages < maxSlackPaginationPages {
 		pages++
-		channelsChunk, nextCursor, err := s.Client.GetConversationsForUserContext(ctx, &slack.GetConversationsForUserParameters{
+		client := s.Client
+		if client == nil {
+			return nil, errLoggedOutDuringConnect
+		}
+		channelsChunk, nextCursor, err := client.GetConversationsForUserContext(ctx, &slack.GetConversationsForUserParameters{
 			Types:  conversationTypes,
 			Limit:  slackPageLimit(unlimited, remaining),
 			Cursor: cursor,
