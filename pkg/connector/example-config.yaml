@@ -63,3 +63,10 @@ backfill:
     # This option has no effect when dm_only is true; all DMs are always discovered.
     # If set to -1, all chats in the client.boot response will be bridged, and nothing will be fetched separately.
     conversation_count: -1
+
+# AGA fork: "Sign in with Slack" (the "oauth" login flow). People log in with their own Slack user OAuth token (xoxp-)
+# from the Slack app's OAuth v2 flow; their Slack events arrive through one shared Socket Mode connection.
+oauth:
+    # App-level token (xapp-) of the same Slack app, with connections:write and authorizations:read.
+    # Leave empty to turn the oauth login flow off.
+    app_token: null

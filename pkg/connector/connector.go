@@ -34,6 +34,8 @@ type SlackConnector struct {
 	MsgConv *msgconv.MessageConverter
 
 	directMedia bool
+	// AGA fork: the shared Socket Mode connection for "Sign in with Slack" logins (nil when oauth.app_token is empty)
+	oauth *oauthHub
 }
 
 var (
@@ -60,7 +62,14 @@ func (s *SlackConnector) SetUseDirectMedia() {
 }
 
 func (s *SlackConnector) Start(ctx context.Context) error {
-	return s.DB.Upgrade(ctx)
+	if err := s.DB.Upgrade(ctx); err != nil {
+		return err
+	}
+	if s.Config.OAuth.AppToken != "" && s.oauth == nil {
+		s.oauth = newOAuthHub(s.br.Log.With().Str("component", "oauth socketmode").Logger(), s.Config.OAuth.AppToken)
+		go s.oauth.run(context.Background())
+	}
+	return nil
 }
 
 func (s *SlackConnector) GetName() bridgev2.BridgeName {

@@ -85,6 +85,8 @@ func (s *SlackConnector) LoadUserLogin(ctx context.Context, login *bridgev2.User
 			UserID:     userID,
 			TeamID:     teamID,
 			IsRealUser: strings.HasPrefix(meta.Token, "xoxs-") || strings.HasPrefix(meta.Token, "xoxc-"),
+			// AGA fork: a user OAuth token with no app token of its own uses the connector's shared Socket Mode.
+			IsUserOAuth: strings.HasPrefix(meta.Token, "xoxp-") && meta.AppToken == "",
 
 			chatInfoCache:          make(map[string]chatInfoCacheEntry),
 			chatInfoFetchAttempted: make(map[string]bool),
@@ -95,6 +97,8 @@ func (s *SlackConnector) LoadUserLogin(ctx context.Context, login *bridgev2.User
 		}
 		if sc.IsRealUser {
 			sc.RTM = client.NewRTM()
+		} else if sc.IsUserOAuth {
+			// events come from SlackConnector.oauth, see connect()
 		} else {
 			log := login.Log.With().Str("component", "slackgo socketmode").Logger()
 			sc.SocketMode = socketmode.New(
@@ -135,7 +139,10 @@ type SlackClient struct {
 	BootResp   *slack.ClientUserBootResponse
 	TeamPortal *bridgev2.Portal
 	IsRealUser bool
-	Ghost      *bridgev2.Ghost
+	// IsUserOAuth (AGA fork): logged in with "Sign in with Slack" (xoxp-); Web API as the person, events from the
+	// connector's shared Socket Mode connection instead of RTM.
+	IsUserOAuth bool
+	Ghost       *bridgev2.Ghost
 
 	stopConnection  atomic.Pointer[context.CancelFunc]
 	userResyncQueue chan *bridgev2.Ghost
@@ -285,6 +292,19 @@ func (s *SlackClient) connect(ctx context.Context, bootResp *slack.ClientUserBoo
 		go s.consumeRTMEvents(ctx)
 		// TODO switch RTM to coder/websocket and pass the context there
 		go s.RTM.ManageConnection()
+		go s.resyncUsers(ctx)
+	} else if s.IsUserOAuth {
+		hub := s.Main.oauth
+		if hub == nil {
+			cancel()
+			return fmt.Errorf("sign in with Slack login, but oauth.app_token is not set on this bridge")
+		}
+		hub.register(s)
+		go func() {
+			<-ctx.Done()
+			hub.unregister(s)
+		}()
+		s.UserLogin.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
 		go s.resyncUsers(ctx)
 	} else {
 		go s.consumeSocketModeEvents(ctx)
