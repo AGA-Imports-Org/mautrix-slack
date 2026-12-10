@@ -94,7 +94,8 @@ func (h *oauthHub) run(ctx context.Context) {
 		}
 	}()
 	for ctx.Err() == nil {
-		if err := h.socket.RunContext(ctx); err != nil && ctx.Err() == nil {
+		// RunContext never returns a nil error (staticcheck SA4023), so only the context decides.
+		if err := h.socket.RunContext(ctx); ctx.Err() == nil {
 			h.log.Err(err).Msg("Shared Socket Mode connection failed, reconnecting in 10 seconds")
 			select {
 			case <-ctx.Done():
