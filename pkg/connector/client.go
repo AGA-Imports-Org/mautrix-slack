@@ -275,6 +275,9 @@ func (s *SlackClient) Connect(ctx context.Context) {
 		return
 	}
 	err := s.connect(ctx, bootResp)
+	if err == nil {
+		go s.ensureManagementRoom(ctx)
+	}
 	if errors.Is(err, errLoggedOutDuringConnect) {
 		zerolog.Ctx(ctx).Info().Msg("Login was logged out while connecting, stopped")
 	} else if err != nil {
@@ -285,6 +288,37 @@ func (s *SlackClient) Connect(ctx context.Context) {
 			Message:    fmt.Sprintf("Unknown error from Slack: %s", err.Error()),
 		})
 	}
+}
+
+// managementRoomFor makes (or finds) the person's bridge management room. It is only tried once their Matrix account
+// can be double puppeted, so the room is joined for them and no orphan room is made for a person with no account yet.
+var managementRoomFor = func(ctx context.Context, user *bridgev2.User) (id.RoomID, error) {
+	if user.DoublePuppet(ctx) == nil {
+		return "", errNoMatrixAccount
+	}
+	return user.GetManagementRoom(ctx)
+}
+
+var errNoMatrixAccount = errors.New("no double puppet for this Matrix user (no AGA Chat account yet)")
+
+// ensureManagementRoom gives every connected login's person their bridge chat room (AGA 12/10): logins made through the
+// provisioning API (Connect with Slack, the browser-session paste) never got one, because bridgev2 only creates it when
+// the person messages the bridge bot or an error notice has to be sent. Idempotent: an existing room is kept.
+func (s *SlackClient) ensureManagementRoom(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			zerolog.Ctx(ctx).Error().Any("panic", r).Msg("Recovered from panic while ensuring the management room")
+		}
+	}()
+	if s.UserLogin == nil || s.UserLogin.User == nil {
+		return
+	}
+	roomID, err := managementRoomFor(ctx, s.UserLogin.User)
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("No management room for this login's user yet")
+		return
+	}
+	zerolog.Ctx(ctx).Debug().Stringer("management_room", roomID).Msg("Management room ready")
 }
 
 func (s *SlackClient) connect(ctx context.Context, bootResp *slack.ClientUserBootResponse) error {
