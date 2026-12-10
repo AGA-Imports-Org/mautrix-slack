@@ -26,8 +26,10 @@ import (
 // A user OAuth token (xoxp-) cannot use RTM, so events come from the Slack app's Events API over Socket Mode. Slack
 // spreads one app's events across all of its open socket connections, so the logins cannot each open their own: one
 // connection per bridge receives everything, and each event goes only to the logins Slack says it is for
-// (apps.event.authorizations.list). When that list cannot be read the event is dropped, never guessed: a DM between
-// two people must never reach a third person's login.
+// (apps.event.authorizations.list). When that list cannot be read (for example the app token lacks
+// authorizations:read) the hub falls back to the one authorization Slack puts in the event payload itself, which is
+// also a person the event is visible to; with neither the event is dropped, never guessed: a DM between two people
+// must never reach a third person's login.
 type oauthHub struct {
 	log     zerolog.Logger
 	api     *slack.Client
@@ -36,6 +38,9 @@ type oauthHub struct {
 	clients map[string]*SlackClient // "<team id>-<user id>" -> login
 	// listAuthorizations is apps.event.authorizations.list; a field so tests can stub it.
 	listAuthorizations func(ctx context.Context, eventContext string) ([]slack.EventAuthorization, error)
+	// deliver hands one event to one login; a field so tests can count deliveries.
+	deliver        func(ctx context.Context, sc *SlackClient, evt any)
+	warnedFallback sync.Once
 }
 
 func newOAuthHub(log zerolog.Logger, appToken string) *oauthHub {
@@ -47,6 +52,9 @@ func newOAuthHub(log zerolog.Logger, appToken string) *oauthHub {
 		clients: make(map[string]*SlackClient),
 	}
 	h.listAuthorizations = api.ListEventAuthorizationsContext
+	h.deliver = func(ctx context.Context, sc *SlackClient, evt any) {
+		sc.HandleSlackEvent(sc.UserLogin.Log.WithContext(ctx), evt)
+	}
 	h.socket = socketmode.New(api, socketmode.OptionLog(slackgoZerolog{Logger: log.With().Str("component", "slackgo socketmode").Logger()}))
 	return h
 }
@@ -111,12 +119,30 @@ func (h *oauthHub) handle(ctx context.Context, evt socketmode.Event) {
 		if !ok || eaEvt.Type != slackevents.CallbackEvent {
 			return
 		}
-		h.dispatch(ctx, eaEvt)
+		var payload []slack.EventAuthorization
+		if evt.Request != nil {
+			payload = payloadAuthorizations(evt.Request.Payload)
+		}
+		h.dispatch(ctx, eaEvt, payload...)
 	}
 }
 
 // dispatch hands one Events API event to every connected login Slack lists for it.
-func (h *oauthHub) dispatch(ctx context.Context, eaEvt slackevents.EventsAPIEvent) int {
+// payloadAuthorizations reads the "authorizations" Slack puts in an Events API payload (at most one, by design).
+func payloadAuthorizations(raw json.RawMessage) []slack.EventAuthorization {
+	if len(raw) == 0 {
+		return nil
+	}
+	var p struct {
+		Authorizations []slack.EventAuthorization `json:"authorizations"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return nil
+	}
+	return p.Authorizations
+}
+
+func (h *oauthHub) dispatch(ctx context.Context, eaEvt slackevents.EventsAPIEvent, payload ...slack.EventAuthorization) int {
 	outer, ok := eaEvt.Data.(*slackevents.EventsAPICallbackEvent)
 	if !ok || outer.EventContext == "" {
 		h.log.Warn().Str("event_type", eaEvt.InnerEvent.Type).Msg("Event without event_context, dropped")
@@ -126,9 +152,16 @@ func (h *oauthHub) dispatch(ctx context.Context, eaEvt slackevents.EventsAPIEven
 	defer cancel()
 	auths, err := h.listAuthorizations(authCtx, outer.EventContext)
 	if err != nil {
-		h.log.Err(err).Str("event_type", eaEvt.InnerEvent.Type).Str("event_id", outer.EventID).
-			Msg("Could not read who an event is for, dropped")
-		return 0
+		if len(payload) == 0 {
+			h.log.Err(err).Str("event_type", eaEvt.InnerEvent.Type).Str("event_id", outer.EventID).
+				Msg("Could not read who an event is for, dropped")
+			return 0
+		}
+		h.warnedFallback.Do(func() {
+			h.log.Warn().Err(err).Msg("apps.event.authorizations.list unavailable (give the app token authorizations:read); " +
+				"using the event's own authorization, so a second linked person in the same conversation may miss events")
+		})
+		auths = payload
 	}
 	inner := rtmEventFromEventsAPI(outer, eaEvt.InnerEvent.Data)
 	delivered := 0
@@ -141,7 +174,9 @@ func (h *oauthHub) dispatch(ctx context.Context, eaEvt slackevents.EventsAPIEven
 			continue
 		}
 		delivered++
-		sc.HandleSlackEvent(sc.UserLogin.Log.WithContext(ctx), inner)
+		h.log.Debug().Str("event_type", eaEvt.InnerEvent.Type).Str("event_id", outer.EventID).
+			Str("user_id", a.UserID).Msg("OAuth event delivered")
+		h.deliver(ctx, sc, inner)
 	}
 	return delivered
 }

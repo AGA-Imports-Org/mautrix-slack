@@ -14,6 +14,7 @@ import (
 
 func testHub(auths []slack.EventAuthorization, err error) *oauthHub {
 	h := &oauthHub{log: zerolog.Nop(), clients: map[string]*SlackClient{}}
+	h.deliver = func(ctx context.Context, sc *SlackClient, evt any) {}
 	h.listAuthorizations = func(ctx context.Context, eventContext string) ([]slack.EventAuthorization, error) {
 		return auths, err
 	}
@@ -32,6 +33,20 @@ func TestOAuthHubDropsWhenAuthorizationsUnreadable(t *testing.T) {
 	h := testHub(nil, errors.New("invalid_auth"))
 	h.clients[hubKey("T1", "U1")] = &SlackClient{TeamID: "T1", UserID: "U1"}
 	assert.Equal(t, 0, h.dispatch(context.Background(), callback("ctx")))
+}
+
+func TestOAuthHubFallsBackToPayloadAuthorization(t *testing.T) {
+	h := testHub(nil, errors.New("missing_scope"))
+	h.clients[hubKey("T1", "U1")] = &SlackClient{TeamID: "T1", UserID: "U1"}
+	h.clients[hubKey("T1", "U2")] = &SlackClient{TeamID: "T1", UserID: "U2"}
+	got := []string{}
+	h.deliver = func(ctx context.Context, sc *SlackClient, evt any) { got = append(got, sc.UserID) }
+	payload := payloadAuthorizations(json.RawMessage(`{"authorizations":[{"team_id":"T1","user_id":"U1","is_bot":false}],"event_context":"x"}`))
+	assert.Equal(t, 1, h.dispatch(context.Background(), callback("ctx"), payload...))
+	assert.Equal(t, []string{"U1"}, got) // only the person Slack named, never U2
+	assert.Equal(t, 0, h.dispatch(context.Background(), callback("ctx"),
+		payloadAuthorizations(json.RawMessage(`{"authorizations":[{"team_id":"T1","user_id":"UB","is_bot":true}]}`))...))
+	assert.Nil(t, payloadAuthorizations(json.RawMessage(`not json`)))
 }
 
 func TestOAuthHubDropsWithoutEventContext(t *testing.T) {
